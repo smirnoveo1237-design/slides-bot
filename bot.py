@@ -27,7 +27,10 @@ log = logging.getLogger("slides-bot")
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
-PUBLIC_URL = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+# Render сам задаёт RENDER_EXTERNAL_URL — тогда PUBLIC_URL можно не указывать вручную.
+PUBLIC_URL = (
+    os.environ.get("PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or ""
+).strip().rstrip("/")
 MAX_TOPIC_CHARS = 1500
 
 
