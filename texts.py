@@ -20,9 +20,9 @@ TEXTS = {
         "start": (
             "Привет! Пришли тему — соберу презентацию в .pptx и .pdf.\n\n"
             "Например: «Презентация про кофейню для инвесторов, 8 слайдов».\n\n"
-            "• Язык презентации = язык твоего сообщения\n"
+            "• Язык результата = язык твоего сообщения\n"
             "• Слайдов по умолчанию 8, максимум 15 (напиши «12 слайдов», чтобы изменить)\n"
-            "• Выберешь формат: с картинками или без\n"
+            "• Выберешь режим: презентация (с картинками или без) или доклад\n"
             "• В заметках докладчика — что сказать вслух"
         ),
         "empty": (
@@ -31,11 +31,18 @@ TEXTS = {
         ),
         "choose": (
             "Тема принята: {topic}\n\n"
-            "Какой формат? С картинками — добавлю по иллюстрации на каждый слайд "
-            "(сборка дольше на 30–60 секунд)."
+            "Что собрать?\n"
+            "• Презентация — слайды в .pptx и .pdf, можно с картинками\n"
+            "• Доклад — связный текст в .docx и .pdf"
         ),
-        "btn_images": "🖼 С картинками",
-        "btn_text": "📝 Без картинок",
+        "btn_images": "🖼 Презентация с картинками",
+        "btn_text": "📝 Презентация без картинок",
+        "btn_report": "📄 Доклад по теме",
+        "working_report": "⏳ Пишу доклад по теме. Это занимает 20–60 секунд…",
+        "caption_report": (
+            "Готово: {title}\nДоклад: {words} слов, {sections} разделов. "
+            "В .docx текст можно править, в .pdf — готово к печати."
+        ),
         "expired": "Тема устарела — пришли её заново.",
         "working": "⏳ Собираю презентацию ({n} слайдов). Это занимает 20–60 секунд…",
         "working_images": (
@@ -52,7 +59,7 @@ TEXTS = {
             "прислал чистую текстовую версию. Попробуй ещё раз позже."
         ),
         "pdf_caption": "PDF-версия.",
-        "error": "Не получилось собрать презентацию: {err}\nПопробуй ещё раз или переформулируй тему.",
+        "error": "Не получилось собрать: {err}\nПопробуй ещё раз или переформулируй тему.",
     },
     "en": {
         "start": (
@@ -60,7 +67,7 @@ TEXTS = {
             "For example: «Presentation about a coffee shop for investors, 8 slides».\n\n"
             "• The deck language follows your message language\n"
             "• 8 slides by default, 15 max (say \"12 slides\" to change it)\n"
-            "• You pick the format: with images or without\n"
+            "• You pick the mode: presentation (with images or without) or report\n"
             "• Speaker notes tell you what to say out loud"
         ),
         "empty": (
@@ -69,11 +76,18 @@ TEXTS = {
         ),
         "choose": (
             "Topic received: {topic}\n\n"
-            "Which format? With images — one illustration per slide "
-            "(adds 30–60 seconds to the build)."
+            "What should I build?\n"
+            "• Presentation — slides as .pptx and .pdf, optionally with images\n"
+            "• Report — running text as .docx and .pdf"
         ),
-        "btn_images": "🖼 With images",
-        "btn_text": "📝 Text only",
+        "btn_images": "🖼 Presentation with images",
+        "btn_text": "📝 Presentation without images",
+        "btn_report": "📄 Report on the topic",
+        "working_report": "⏳ Writing the report. This takes 20–60 seconds…",
+        "caption_report": (
+            "Done: {title}\nReport: {words} words, {sections} sections. "
+            "Edit the text in the .docx, print the .pdf as is."
+        ),
         "expired": "This topic expired — please send it again.",
         "working": "⏳ Building your deck ({n} slides). This takes 20–60 seconds…",
         "working_images": (

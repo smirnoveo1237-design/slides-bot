@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -98,13 +99,16 @@ def model_candidates(primary: str, fallbacks_raw: str, defaults: list[str]) -> l
     return result or list(defaults)
 
 
-def language_line(topic: str) -> str:
-    """Жёстко фиксирует язык колоды по тексту запроса."""
+def language_line(topic: str, what: str = "презентации") -> str:
+    """Жёстко фиксирует язык результата (колоды или доклада) по тексту запроса."""
     if re.search(r"[А-Яа-яЁё]", topic):
-        return "- Язык ВСЕЙ презентации: русский. Ни одного английского слова в заголовках и тезисах."
+        return f"- Язык ВСЕГО {what}: русский. Ни одного английского слова в заголовках и тексте."
     if re.search(r"[A-Za-z]", topic):
-        return "- Language of the whole deck: English. Do not answer in Russian even if the example prompt is in Russian."
-    return "- Язык всей презентации = язык темы выше."
+        return (
+            f"- Language of the whole {what}: English. "
+            "Do not answer in Russian even if the example prompt is in Russian."
+        )
+    return f"- Язык {what} = язык темы выше."
 
 
 def build_messages(topic: str, content_slides: int, want_images: bool = False) -> list[dict[str, str]]:
@@ -136,6 +140,30 @@ def build_messages(topic: str, content_slides: int, want_images: bool = False) -
 {image_rules}
 Верни ТОЛЬКО JSON такой формы:
 {{"title": "...", "subtitle": "...", "slides": [{{"title": "...", "bullets": ["...", "..."], "notes": "..."{image_shape}}}]}}"""
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+def build_report_messages(topic: str) -> list[dict[str, str]]:
+    system = (
+        "You are a report writer. You output strictly valid JSON, no markdown, "
+        "no comments. Never use emoji."
+    )
+    user = f"""Тема доклада и пожелания пользователя:
+\"\"\"{topic}\"\"\"
+
+Напиши доклад — связный текст выступления, а не тезисы для слайдов. Требования:
+{language_line(topic, "доклада")}
+- Учти все уточнения из запроса: аудиторию, акценты, объём, спорные места.
+- 5–7 разделов, у каждого содержательный заголовок без нумерации.
+- В разделе 1–3 абзаца по 3–6 предложений; абзац — законченная мысль до 700 символов.
+- Начни с постановки вопроса, закончи выводами и рекомендациями.
+- Конкретика: цифры, факты, примеры, где они уместны.
+- Объём: 900–1300 слов суммарно.
+- До 4 маркированных пунктов в разделе и только для перечислений.
+- Без маркдауна, без заголовков вида «#», без эмодзи, без обращения к читателю.
+
+Верни ТОЛЬКО JSON такой формы:
+{{"title": "...", "subtitle": "...", "sections": [{{"heading": "...", "paragraphs": ["...", "..."], "bullets": ["..."]}}]}}"""
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
@@ -203,15 +231,55 @@ def normalize(raw: dict[str, Any], topic: str, content_slides: int) -> dict[str,
     return {"title": title, "subtitle": subtitle, "slides": slides}
 
 
+def normalize_report(raw: dict[str, Any], topic: str) -> dict[str, Any]:
+    """Приводит ответ модели к строгой форме доклада: разделы с абзацами."""
+    title = str(raw.get("title") or topic).strip()[:120]
+    subtitle = str(raw.get("subtitle") or "").strip()[:200]
+    sections_in = raw.get("sections")
+    if not isinstance(sections_in, list) or not sections_in:
+        raise DeckError("LLM вернула пустой доклад")
+
+    sections: list[dict[str, Any]] = []
+    for item in sections_in:
+        if not isinstance(item, dict):
+            continue
+        heading = re.sub(r"^[\d\s.,)§-]+", "", str(item.get("heading") or "")).strip()
+        paragraphs = [
+            str(p).strip() for p in (item.get("paragraphs") or []) if str(p).strip()
+        ][:4]
+        bullets = [
+            str(b).strip().lstrip("-•*· ").strip()[:300]
+            for b in (item.get("bullets") or [])
+            if str(b).strip()
+        ][:4]
+        if not heading or not (paragraphs or bullets):
+            continue
+        sections.append(
+            {"heading": heading[:120], "paragraphs": paragraphs, "bullets": bullets}
+        )
+    if not sections:
+        raise DeckError("в ответе LLM нет пригодных разделов доклада")
+    return {"title": title, "subtitle": subtitle, "sections": sections}
+
+
+def report_word_count(report: dict[str, Any]) -> int:
+    pieces = [report.get("title", ""), report.get("subtitle", "")]
+    for item in report.get("sections") or []:
+        pieces.append(item.get("heading", ""))
+        pieces.extend(item.get("paragraphs") or [])
+        pieces.extend(item.get("bullets") or [])
+    return len(" ".join(pieces).split())
+
+
 async def _try_provider(
     client: httpx.AsyncClient,
     provider: str,
     api_key: str,
     models: list[str],
     messages: list[dict[str, str]],
-    topic: str,
-    content_slides: int,
+    parser: Callable[[dict[str, Any]], dict[str, Any]],
     errors: list[str],
+    max_tokens: int = 5000,
 ) -> dict[str, Any] | None:
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     base_url = base_url_for(provider)
@@ -220,7 +288,7 @@ async def _try_provider(
             "model": model,
             "messages": messages,
             "temperature": 0.5,
-            "max_tokens": 5000,
+            "max_tokens": max_tokens,
             "stream": False,
         }
         for attempt in range(2):
@@ -237,7 +305,7 @@ async def _try_provider(
                     if attempt == 0:
                         continue
                     break
-                return normalize(extract_json(content), topic, content_slides)
+                return parser(extract_json(content))
             except json.JSONDecodeError as exc:
                 errors.append(f"{provider}/{model}: не JSON ({exc})")
                 if attempt == 0:
@@ -267,10 +335,43 @@ async def generate_deck(
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0)) as client:
         for provider, api_key, models in chain:
             deck = await _try_provider(
-                client, provider, api_key, models, messages, topic, content_slides, errors
+                client,
+                provider,
+                api_key,
+                models,
+                messages,
+                lambda raw: normalize(raw, topic, content_slides),
+                errors,
             )
             if deck is not None:
                 deck["provider"] = provider
                 return deck
+
+    raise DeckError("LLM недоступна (" + "; ".join(errors[-3:]) + ")")
+
+
+async def generate_report(topic: str) -> dict[str, Any]:
+    """Тема -> структура доклада (связный текст по разделам)."""
+    chain = provider_chain()
+    if not chain:
+        raise DeckError("ни одного LLM-ключа не задано (GROQ_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY)")
+    messages = build_report_messages(topic[:1500])
+
+    errors: list[str] = []
+    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0)) as client:
+        for provider, api_key, models in chain:
+            report = await _try_provider(
+                client,
+                provider,
+                api_key,
+                models,
+                messages,
+                lambda raw: normalize_report(raw, topic),
+                errors,
+                max_tokens=6000,
+            )
+            if report is not None:
+                report["provider"] = provider
+                return report
 
     raise DeckError("LLM недоступна (" + "; ".join(errors[-3:]) + ")")

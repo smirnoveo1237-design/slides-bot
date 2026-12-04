@@ -1,6 +1,7 @@
-"""Рендер .pdf (reportlab) — та же вёрстка, что и в .pptx, кириллица на DejaVu.
+"""Рендер .pdf (reportlab): слайды 16:9 и доклад A4, кириллица на DejaVu.
 
 В режиме «с картинками» справа появляется иллюстрация, текст сужается.
+Доклад — сплошной текст на A4 через platypus.
 """
 
 from __future__ import annotations
@@ -8,10 +9,16 @@ from __future__ import annotations
 import io
 import logging
 from typing import Any
+from xml.sax.saxutils import escape
 
 from reportlab.lib.colors import HexColor
+from reportlab.lib.enums import TA_JUSTIFY
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
+from reportlab.platypus import Paragraph, SimpleDocTemplate
 
 import layout as L
 
@@ -20,6 +27,93 @@ log = logging.getLogger("slides-bot")
 INK_RGB = (0.106, 0.141, 0.188)
 MUTED_RGB = (0.357, 0.4, 0.451)
 ACCENT_RGB = (0.12, 0.44, 0.92)
+
+
+def _report_styles() -> dict[str, ParagraphStyle]:
+    return {
+        "title": ParagraphStyle(
+            "ReportTitle",
+            fontName=L.PDF_BOLD,
+            fontSize=22,
+            leading=27,
+            textColor=HexColor("#1B2430"),
+            spaceAfter=6,
+        ),
+        "subtitle": ParagraphStyle(
+            "ReportSubtitle",
+            fontName=L.PDF_REGULAR,
+            fontSize=11,
+            leading=15,
+            textColor=HexColor("#5B6673"),
+            spaceAfter=16,
+        ),
+        "heading": ParagraphStyle(
+            "ReportHeading",
+            fontName=L.PDF_BOLD,
+            fontSize=14,
+            leading=18,
+            textColor=HexColor("#1F6FEB"),
+            spaceBefore=14,
+            spaceAfter=6,
+            keepWithNext=1,
+        ),
+        "body": ParagraphStyle(
+            "ReportBody",
+            fontName=L.PDF_REGULAR,
+            fontSize=11,
+            leading=16,
+            textColor=HexColor("#1B2430"),
+            spaceAfter=8,
+            firstLineIndent=22,
+            alignment=TA_JUSTIFY,
+        ),
+        "bullet": ParagraphStyle(
+            "ReportBullet",
+            fontName=L.PDF_REGULAR,
+            fontSize=11,
+            leading=16,
+            textColor=HexColor("#1B2430"),
+            spaceAfter=4,
+            leftIndent=18,
+            bulletIndent=6,
+        ),
+    }
+
+
+def _report_footer(c: canvas.Canvas, doc_: Any) -> None:
+    c.saveState()
+    c.setFont(L.PDF_REGULAR, 8)
+    c.setFillColorRGB(*MUTED_RGB)
+    c.drawCentredString(A4[0] / 2, 12 * mm, str(doc_.page))
+    c.restoreState()
+
+
+def build_report_pdf(report: dict[str, Any]) -> bytes:
+    """Доклад -> A4 PDF: заголовок, разделы, абзацы с красной строкой, списки."""
+    L.ensure_pdf_fonts()
+    styles = _report_styles()
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=25 * mm,
+        rightMargin=25 * mm,
+        topMargin=22 * mm,
+        bottomMargin=22 * mm,
+        title=report["title"],
+        author="slides-bot",
+    )
+    story: list[Any] = [Paragraph(escape(report["title"]), styles["title"])]
+    if report.get("subtitle"):
+        story.append(Paragraph(escape(report["subtitle"]), styles["subtitle"]))
+    for item in report["sections"]:
+        story.append(Paragraph(escape(item["heading"]), styles["heading"]))
+        for text in item["paragraphs"]:
+            story.append(Paragraph(escape(text), styles["body"]))
+        for bullet in item.get("bullets") or []:
+            story.append(Paragraph(escape(bullet), styles["bullet"], bulletText="•"))
+    doc.build(story, onFirstPage=_report_footer, onLaterPages=_report_footer)
+    return buffer.getvalue()
 
 
 def _image(c: canvas.Canvas, data: bytes, left: float, top: float, width: float, height: float) -> None:

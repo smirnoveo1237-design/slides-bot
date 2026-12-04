@@ -1,7 +1,7 @@
-"""Telegram-бот: тема -> презентация (.pptx + .pdf).
+"""Telegram-бот: тема -> презентация (.pptx + .pdf) или доклад (.docx + .pdf).
 
 FastAPI + вебхук Telegram. Бот сам регистрирует вебхук при старте по PUBLIC_URL.
-Формат выбирает пользователь кнопкой: с картинками или без.
+Режим выбирает пользователь кнопкой: презентация (с картинками или без) или доклад.
 Все ключи — только в переменных окружения.
 """
 
@@ -22,8 +22,9 @@ import tg
 from fetch_fonts import ensure_fonts
 from images import attach_images
 from layout import ensure_pdf_fonts
-from llm import DeckError, generate_deck
-from render_pdf import build_pdf
+from llm import DeckError, generate_deck, generate_report, report_word_count
+from render_docx import build_docx
+from render_pdf import build_pdf, build_report_pdf
 from render_pptx import build_pptx
 from texts import TEXTS, parse_slide_count, slugify, texts_for
 
@@ -69,9 +70,14 @@ def choice_keyboard(topic: str, session_id: str) -> dict:
             [
                 {"text": t["btn_images"], "callback_data": f"deck:img:{session_id}"},
                 {"text": t["btn_text"], "callback_data": f"deck:txt:{session_id}"},
-            ]
+            ],
+            [{"text": t["btn_report"], "callback_data": f"deck:doc:{session_id}"}],
         ]
     }
+
+
+def describe_error(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, DeckError) else f"{type(exc).__name__}: {exc}"
 
 
 async def handle_topic(chat_id: int, topic: str, with_images: bool = False) -> None:
@@ -105,8 +111,31 @@ async def handle_topic(chat_id: int, topic: str, with_images: bool = False) -> N
         await tg.send_document(chat_id, f"{base}.pdf", pdf_bytes, t["pdf_caption"])
     except Exception as exc:
         log.exception("Не удалось собрать презентацию")
-        detail = str(exc) if isinstance(exc, DeckError) else f"{type(exc).__name__}: {exc}"
-        await tg.send_message(chat_id, t["error"].format(err=detail[:300]))
+        await tg.send_message(chat_id, t["error"].format(err=describe_error(exc)[:300]))
+
+
+async def handle_report(chat_id: int, topic: str) -> None:
+    """Режим «доклад»: тема -> связный текст -> .docx + .pdf в чат."""
+    t = texts_for(topic)
+    try:
+        await tg.call("sendChatAction", chat_id=chat_id, action="typing")
+        report = await generate_report(topic[:MAX_TOPIC_CHARS])
+
+        await tg.call("sendChatAction", chat_id=chat_id, action="upload_document")
+        docx_bytes = await asyncio.to_thread(build_docx, report)
+        pdf_bytes = await asyncio.to_thread(build_report_pdf, report)
+
+        base = slugify(report["title"])
+        caption = t["caption_report"].format(
+            title=report["title"],
+            words=report_word_count(report),
+            sections=len(report["sections"]),
+        )
+        await tg.send_document(chat_id, f"{base}-doklad.docx", docx_bytes, caption)
+        await tg.send_document(chat_id, f"{base}-doklad.pdf", pdf_bytes, t["pdf_caption"])
+    except Exception as exc:
+        log.exception("Не удалось собрать доклад")
+        await tg.send_message(chat_id, t["error"].format(err=describe_error(exc)[:300]))
 
 
 def webhook_url() -> str:
@@ -242,6 +271,12 @@ def _handle_callback(callback: dict, background: BackgroundTasks) -> Response:
     with_images = mode == "img"
     t = texts_for(topic)
     background.add_task(tg.answer_callback, callback_id, None)
+    if mode == "doc":
+        background.add_task(
+            tg.edit_message, chat, message.get("message_id"), t["working_report"]
+        )
+        background.add_task(handle_report, chat, topic)
+        return Response(status_code=200)
     background.add_task(
         tg.edit_message,
         chat,
