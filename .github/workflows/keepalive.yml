@@ -1,0 +1,39 @@
+name: keep-alive
+
+# Render на free-плане усыпляет сервис после ~15 минут без запросов.
+# Пинг раз в 5 минут держит его проснувшимся; 15 минут оставлены на задержки
+# расписания GitHub (cron может опаздывать на несколько минут в часы пик).
+# Для публичных репозиториев минуты Actions бесплатны.
+# Внимание: GitHub сам отключает scheduled-воркфлоу после 60 дней без коммитов —
+# тогда достаточно запустить его кнопкой «Run workflow» в разделе Actions.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Ping https://slides-bot.onrender.com/health
+        run: |
+          url="https://slides-bot.onrender.com/health"
+          for attempt in 1 2 3; do
+            code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 90 "$url" || echo "000")
+            echo "attempt ${attempt}: HTTP ${code}"
+            if [ "$code" = "200" ]; then
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "::error::/health did not return 200 — the service may be down"
+          exit 1
