@@ -1,9 +1,14 @@
-"""Структура презентации через бесплатную LLM Z.ai (OpenAI-совместимый API)."""
+"""Структура презентации через бесплатные LLM (OpenAI-совместимые API).
+
+Провайдеры перебираются по цепочке: у каждого сначала основная модель,
+затем запасные. Провайдер без ключа просто пропускается.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 from typing import Any
@@ -12,36 +17,85 @@ import httpx
 
 from layout import DEFAULT_SLIDES, MAX_SLIDES, MIN_SLIDES
 
+log = logging.getLogger("slides-bot")
+
 
 class DeckError(RuntimeError):
     pass
 
 
-def _llm_config() -> tuple[str, str]:
-    api_key = os.environ.get("LLM_API_KEY", "").strip()
-    base_url = os.environ.get("LLM_BASE_URL", "https://api.z.ai/api/paas/v4").strip().rstrip("/")
-    if not api_key:
-        raise DeckError("LLM_API_KEY не задан")
-    return api_key, base_url
+# Порядок и модели по умолчанию. Всё переопределяется через env.
+PRESETS: dict[str, dict[str, Any]] = {
+    "zai": {
+        "base_url": "https://api.z.ai/api/paas/v4",
+        "models": ["glm-4.7-flash", "glm-4.5-flash"],
+        "env": "ZAI_API_KEY",
+    },
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+        "env": "GROQ_API_KEY",
+    },
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "models": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"],
+        "env": "GEMINI_API_KEY",
+    },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "models": ["nvidia/nemotron-3-ultra-550b-a55b:free"],
+        "env": "OPENROUTER_API_KEY",
+    },
+}
 
 
-def model_candidates() -> list[str]:
-    """Основная модель из LLM_MODEL + запасные из LLM_FALLBACK_MODELS.
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
 
-    Бесплатные модели Z.ai периодически отвечают 1305 «overloaded», поэтому при
-    перегрузке пробуем альтернативу, а не показываем пользователю ошибку.
-    """
-    primary = os.environ.get("LLM_MODEL", "glm-4.7-flash").strip() or "glm-4.7-flash"
-    fallbacks = [
-        m.strip()
-        for m in os.environ.get("LLM_FALLBACK_MODELS", "glm-4.5-flash").split(",")
-        if m.strip()
-    ]
-    result = [primary]
-    for model in fallbacks:
-        if model not in result:
+
+def provider_chain() -> list[tuple[str, str, list[str]]]:
+    """[(provider, api_key, [модели])] — только провайдеры, у которых есть ключ."""
+    names = [n.strip().lower() for n in (_env("LLM_PROVIDERS") or "zai,groq,gemini,openrouter").split(",")]
+    chain: list[tuple[str, str, list[str]]] = []
+    for name in names:
+        preset = PRESETS.get(name)
+        if not preset:
+            continue
+        upper = name.upper()
+        api_key = _env(f"{upper}_API_KEY")
+        if not api_key and name == "zai":
+            # Совместимость: старый LLM_API_KEY — это ключ Z.ai.
+            api_key = _env("LLM_API_KEY")
+        if not api_key:
+            continue
+        primary = _env(f"{upper}_MODEL")
+        fallbacks_raw = _env(f"{upper}_FALLBACK_MODELS")
+        if name == "zai":
+            primary = primary or _env("LLM_MODEL")
+            fallbacks_raw = fallbacks_raw or _env("LLM_FALLBACK_MODELS")
+        models = model_candidates(primary, fallbacks_raw, preset["models"])
+        chain.append((name, api_key, models))
+    return chain
+
+
+def base_url_for(provider: str) -> str:
+    """Базовый URL провайдера: <NAME>_BASE_URL, для zai ещё и legacy LLM_BASE_URL."""
+    url = _env(f"{provider.upper()}_BASE_URL")
+    if not url and provider == "zai":
+        url = _env("LLM_BASE_URL")
+    return (url or PRESETS[provider]["base_url"]).rstrip("/")
+
+
+def model_candidates(primary: str, fallbacks_raw: str, defaults: list[str]) -> list[str]:
+    """Основная модель (env или первая из пресета) + запасные, без повторов."""
+    if not primary and not fallbacks_raw:
+        return list(defaults)
+    result: list[str] = []
+    for model in [primary, *[m.strip() for m in fallbacks_raw.split(",")]]:
+        model = model.strip()
+        if model and model not in result:
             result.append(model)
-    return result
+    return result or list(defaults)
 
 
 def language_line(topic: str) -> str:
@@ -53,11 +107,20 @@ def language_line(topic: str) -> str:
     return "- Язык всей презентации = язык темы выше."
 
 
-def build_messages(topic: str, content_slides: int) -> list[dict[str, str]]:
+def build_messages(topic: str, content_slides: int, want_images: bool = False) -> list[dict[str, str]]:
     system = (
         "You are a presentation writer. You output strictly valid JSON, no markdown, "
         "no comments. Never use emoji."
     )
+    image_rules = ""
+    image_shape = ""
+    if want_images:
+        image_rules = (
+            "- image — что показать на слайде: 2-4 английских слова-ключевых запроса "
+            "для поиска фотографии, без предлогов и без текста на картинке, "
+            "например \"coffee plantation\", \"old european cafe\", \"database server\".\n"
+        )
+        image_shape = ', "image": "..."'
     user = f"""Тема запроса пользователя:
 \"\"\"{topic}\"\"\"
 
@@ -70,9 +133,9 @@ def build_messages(topic: str, content_slides: int) -> list[dict[str, str]]:
 - Тезисы конкретные: цифры, факты, аргументы, а не общие слова.
 - notes — 2-4 предложения о том, что сказать вслух на этом слайде.
 - Титульный слайд: title — название презентации, subtitle — одна строка (для кого/о чём).
-
+{image_rules}
 Верни ТОЛЬКО JSON такой формы:
-{{"title": "...", "subtitle": "...", "slides": [{{"title": "...", "bullets": ["...", "..."], "notes": "..."}}]}}"""
+{{"title": "...", "subtitle": "...", "slides": [{{"title": "...", "bullets": ["...", "..."], "notes": "..."{image_shape}}}]}}"""
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
@@ -121,13 +184,15 @@ def normalize(raw: dict[str, Any], topic: str, content_slides: int) -> dict[str,
         bullets = bullets[:5]
         while len(bullets) < 2:
             bullets.append(bullets[-1])
-        slides.append(
-            {
-                "title": slide_title[:110],
-                "bullets": bullets,
-                "notes": str(item.get("notes") or "").strip(),
-            }
-        )
+        slide: dict[str, Any] = {
+            "title": slide_title[:110],
+            "bullets": bullets,
+            "notes": str(item.get("notes") or "").strip(),
+        }
+        visual = str(item.get("image") or "").strip()
+        if visual:
+            slide["image_prompt"] = visual[:200]
+        slides.append(slide)
 
     if not slides:
         raise DeckError("в ответе LLM нет пригодных слайдов")
@@ -138,53 +203,74 @@ def normalize(raw: dict[str, Any], topic: str, content_slides: int) -> dict[str,
     return {"title": title, "subtitle": subtitle, "slides": slides}
 
 
-async def generate_deck(topic: str, total_slides: int = DEFAULT_SLIDES) -> dict[str, Any]:
+async def _try_provider(
+    client: httpx.AsyncClient,
+    provider: str,
+    api_key: str,
+    models: list[str],
+    messages: list[dict[str, str]],
+    topic: str,
+    content_slides: int,
+    errors: list[str],
+) -> dict[str, Any] | None:
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    base_url = base_url_for(provider)
+    for model in models:
+        payload = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.5,
+            "max_tokens": 5000,
+            "stream": False,
+        }
+        for attempt in range(2):
+            try:
+                resp = await client.post(f"{base_url}/chat/completions", json=payload, headers=headers)
+                if resp.status_code >= 400:
+                    # 429 «overloaded», нет баланса, неизвестная модель: сразу следующая модель
+                    errors.append(f"{provider}/{model}: HTTP {resp.status_code} {resp.text[:100]}")
+                    break
+                choices = resp.json().get("choices") or [{}]
+                content = (choices[0].get("message") or {}).get("content")
+                if not content:
+                    errors.append(f"{provider}/{model}: пустой ответ")
+                    if attempt == 0:
+                        continue
+                    break
+                return normalize(extract_json(content), topic, content_slides)
+            except json.JSONDecodeError as exc:
+                errors.append(f"{provider}/{model}: не JSON ({exc})")
+                if attempt == 0:
+                    continue
+                break
+            except Exception as exc:  # noqa: BLE001 - сеть, таймаут
+                errors.append(f"{provider}/{model}: {exc}")
+                if attempt == 0:
+                    await asyncio.sleep(1)
+                    continue
+                break
+    return None
+
+
+async def generate_deck(
+    topic: str, total_slides: int = DEFAULT_SLIDES, want_images: bool = False
+) -> dict[str, Any]:
     """Тема -> структура презентации. total_slides включает титульный слайд."""
     total_slides = max(MIN_SLIDES, min(MAX_SLIDES, int(total_slides)))
     content_slides = total_slides - 1
-    api_key, base_url = _llm_config()
-    messages = build_messages(topic[:1500], content_slides)
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    chain = provider_chain()
+    if not chain:
+        raise DeckError("ни одного LLM-ключа не задано (GROQ_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY)")
+    messages = build_messages(topic[:1500], content_slides, want_images)
 
     errors: list[str] = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0)) as client:
-        for model in model_candidates():
-            payload = {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.5,
-                "max_tokens": 5000,
-                "stream": False,
-            }
-            for attempt in range(2):
-                try:
-                    resp = await client.post(
-                        f"{base_url}/chat/completions", json=payload, headers=headers
-                    )
-                    if resp.status_code in (429, 500, 502, 503, 504):
-                        # 1305 «overloaded»: ждать смысла нет, сразу запасная модель
-                        errors.append(f"{model}: HTTP {resp.status_code}")
-                        break
-                    if resp.status_code >= 400:
-                        errors.append(f"{model}: HTTP {resp.status_code} {resp.text[:120]}")
-                        break
-                    choices = resp.json().get("choices") or [{}]
-                    content = (choices[0].get("message") or {}).get("content")
-                    if not content:
-                        errors.append(f"{model}: пустой ответ")
-                        if attempt == 0:
-                            continue
-                        break
-                    return normalize(extract_json(content), topic, content_slides)
-                except json.JSONDecodeError as exc:
-                    errors.append(f"{model}: не JSON ({exc})")
-                    if attempt == 0:
-                        continue
-                    break
-                except Exception as exc:  # noqa: BLE001 - сеть, таймаут
-                    errors.append(f"{model}: {exc}")
-                    if attempt == 0:
-                        await asyncio.sleep(1)
-                        continue
-                    break
+        for provider, api_key, models in chain:
+            deck = await _try_provider(
+                client, provider, api_key, models, messages, topic, content_slides, errors
+            )
+            if deck is not None:
+                deck["provider"] = provider
+                return deck
+
     raise DeckError("LLM недоступна (" + "; ".join(errors[-3:]) + ")")

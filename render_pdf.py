@@ -1,24 +1,42 @@
-"""Рендер .pdf (reportlab) — та же вёрстка, что и в .pptx, кириллица на DejaVu."""
+"""Рендер .pdf (reportlab) — та же вёрстка, что и в .pptx, кириллица на DejaVu.
+
+В режиме «с картинками» справа появляется иллюстрация, текст сужается.
+"""
 
 from __future__ import annotations
 
 import io
+import logging
 from typing import Any
 
 from reportlab.lib.colors import HexColor
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 import layout as L
+
+log = logging.getLogger("slides-bot")
 
 INK_RGB = (0.106, 0.141, 0.188)
 MUTED_RGB = (0.357, 0.4, 0.451)
 ACCENT_RGB = (0.12, 0.44, 0.92)
 
 
+def _image(c: canvas.Canvas, data: bytes, left: float, top: float, width: float, height: float) -> None:
+    """Рисует картинку в координатах «от верхнего края слайда»."""
+    try:
+        reader = ImageReader(io.BytesIO(data))
+        c.drawImage(reader, left, L.SLIDE_H_PT - top - height, width, height, mask="auto")
+    except Exception as exc:  # noqa: BLE001 - битая картинка не должна ломать колоду
+        log.warning("Картинка не нарисовалась в PDF: %s", exc)
+
+
 def build_pdf(deck: dict[str, Any]) -> bytes:
     L.ensure_pdf_fonts()
     size = L.fit_size(deck)
     total = len(deck["slides"]) + 1
+    hero = deck.get("hero_image")
+    text_width = L.body_text_width(deck) - L.BULLET_INDENT
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=(L.SLIDE_W_PT, L.SLIDE_H_PT))
     c.setTitle(deck["title"])
@@ -31,9 +49,10 @@ def build_pdf(deck: dict[str, Any]) -> bytes:
     c.setFillColorRGB(*ACCENT_RGB)
     c.drawString(72, 350, "ПРЕЗЕНТАЦИЯ")
 
+    title_width = 420 if hero else 816
     c.setFillColorRGB(*INK_RGB)
     y = 318
-    for line in L.wrap(deck["title"], 38, 816)[:3]:
+    for line in L.wrap(deck["title"], 38, title_width)[:3]:
         c.setFont(L.PDF_BOLD, 38)
         c.drawString(72, y, line)
         y -= 46
@@ -44,14 +63,23 @@ def build_pdf(deck: dict[str, Any]) -> bytes:
     if deck.get("subtitle"):
         c.setFillColorRGB(*MUTED_RGB)
         sy = y - 44
-        for line in L.wrap(deck["subtitle"], 17, 816)[:3]:
+        for line in L.wrap(deck["subtitle"], 17, title_width)[:3]:
             c.setFont(L.PDF_REGULAR, 17)
             c.drawString(72, sy, line)
             sy -= 24
+    if hero:
+        _image(c, hero, L.IMG_HERO_LEFT, L.IMG_HERO_TOP, L.IMG_HERO_W, L.IMG_HERO_H)
+        if deck.get("hero_credit"):
+            c.setFont(L.PDF_REGULAR, 7.5)
+            c.setFillColorRGB(*MUTED_RGB)
+            c.drawString(
+                L.IMG_HERO_LEFT,
+                L.SLIDE_H_PT - L.IMG_HERO_TOP - L.IMG_HERO_H - 12,
+                deck["hero_credit"][:78],
+            )
     c.showPage()
 
     # --- содержательные слайды
-    text_width = L.BODY_WIDTH - L.BULLET_INDENT
     leading = size * 1.35
     gap = size * 0.55
     for index, item in enumerate(deck["slides"], start=1):
@@ -80,6 +108,24 @@ def build_pdf(deck: dict[str, Any]) -> bytes:
                 c.drawString(62 + L.BULLET_INDENT, y - size * 0.78, line)
                 y -= leading
             y -= gap
+
+        if item.get("image"):
+            _image(
+                c,
+                item["image"],
+                L.IMG_CONTENT_LEFT,
+                L.IMG_CONTENT_TOP,
+                L.IMG_CONTENT_SIZE,
+                L.IMG_CONTENT_SIZE,
+            )
+            if item.get("image_credit"):
+                c.setFont(L.PDF_REGULAR, 7.5)
+                c.setFillColorRGB(*MUTED_RGB)
+                c.drawString(
+                    L.IMG_CONTENT_LEFT,
+                    L.SLIDE_H_PT - L.IMG_CONTENT_TOP - L.IMG_CONTENT_SIZE - 12,
+                    item["image_credit"][:78],
+                )
 
         c.setFont(L.PDF_REGULAR, 9)
         c.setFillColorRGB(*MUTED_RGB)

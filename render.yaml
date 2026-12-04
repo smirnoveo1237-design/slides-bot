@@ -17,11 +17,12 @@ services:
         generateValue: true
       - key: PUBLIC_URL
         sync: false
-      - key: LLM_API_KEY
+      # Бесплатные LLM: цепочка провайдеров, у кого есть ключ — тот и отвечает.
+      - key: LLM_PROVIDERS
+        value: groq,gemini,openrouter
+      - key: GROQ_API_KEY
         sync: false
-      - key: LLM_BASE_URL
-        value: https://api.z.ai/api/paas/v4
-      - key: LLM_MODEL
-        value: glm-4.7-flash
-      - key: LLM_FALLBACK_MODELS
-        value: glm-4.5-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false

@@ -22,14 +22,35 @@ TEXTS = {
             "Например: «Презентация про кофейню для инвесторов, 8 слайдов».\n\n"
             "• Язык презентации = язык твоего сообщения\n"
             "• Слайдов по умолчанию 8, максимум 15 (напиши «12 слайдов», чтобы изменить)\n"
-            "• Только текст: заголовок + 2–5 тезисов, в заметках докладчика — что сказать вслух"
+            "• Выберешь формат: с картинками или без\n"
+            "• В заметках докладчика — что сказать вслух"
         ),
         "empty": (
             "Пришли тему презентации текстом. Например: "
             "«Презентация про кофейню для инвесторов, 8 слайдов»."
         ),
+        "choose": (
+            "Тема принята: {topic}\n\n"
+            "Какой формат? С картинками — добавлю по иллюстрации на каждый слайд "
+            "(сборка дольше на 30–60 секунд)."
+        ),
+        "btn_images": "🖼 С картинками",
+        "btn_text": "📝 Без картинок",
+        "expired": "Тема устарела — пришли её заново.",
         "working": "⏳ Собираю презентацию ({n} слайдов). Это занимает 20–60 секунд…",
+        "working_images": (
+            "⏳ Собираю презентацию с картинками ({n} слайдов). "
+            "Рисую иллюстрации — это занимает 1–3 минуты…"
+        ),
         "caption": "Готово: {title}\nСлайдов: {n}. В .pptx заметки докладчика заполнены.",
+        "caption_images": (
+            "Готово: {title}\nСлайдов: {n}. Иллюстраций: {images}. "
+            "В .pptx заметки докладчика заполнены."
+        ),
+        "images_failed": (
+            "\n\n⚠️ Картинки сейчас не получились (сервис иллюстраций не ответил) — "
+            "прислал чистую текстовую версию. Попробуй ещё раз позже."
+        ),
         "pdf_caption": "PDF-версия.",
         "error": "Не получилось собрать презентацию: {err}\nПопробуй ещё раз или переформулируй тему.",
     },
@@ -39,14 +60,35 @@ TEXTS = {
             "For example: «Presentation about a coffee shop for investors, 8 slides».\n\n"
             "• The deck language follows your message language\n"
             "• 8 slides by default, 15 max (say \"12 slides\" to change it)\n"
-            "• Text only: a title + 2–5 bullets, with speaker notes on what to say"
+            "• You pick the format: with images or without\n"
+            "• Speaker notes tell you what to say out loud"
         ),
         "empty": (
             "Send the presentation topic as text. For example: "
             "«Presentation about a coffee shop for investors, 8 slides»."
         ),
+        "choose": (
+            "Topic received: {topic}\n\n"
+            "Which format? With images — one illustration per slide "
+            "(adds 30–60 seconds to the build)."
+        ),
+        "btn_images": "🖼 With images",
+        "btn_text": "📝 Text only",
+        "expired": "This topic expired — please send it again.",
         "working": "⏳ Building your deck ({n} slides). This takes 20–60 seconds…",
+        "working_images": (
+            "⏳ Building your deck with images ({n} slides). "
+            "Drawing illustrations takes 1–3 minutes…"
+        ),
         "caption": "Done: {title}\nSlides: {n}. Speaker notes are filled in the .pptx.",
+        "caption_images": (
+            "Done: {title}\nSlides: {n}. Illustrations: {images}. "
+            "Speaker notes are filled in the .pptx."
+        ),
+        "images_failed": (
+            "\n\n⚠️ Images failed right now (the illustration service did not answer) — "
+            "sent you the clean text version instead. Try again later."
+        ),
         "pdf_caption": "PDF version.",
         "error": "Could not build the presentation: {err}\nTry again or rephrase the topic.",
     },

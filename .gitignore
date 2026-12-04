@@ -1,7 +1,9 @@
+.env
+secrets.local
+fonts/
+out/
+sample_out/
 .venv/
-venv/
 __pycache__/
 *.pyc
-.env
-.env.*
-sample_out/
+_keycheck.sh
