@@ -28,6 +28,8 @@ def _flat(params: dict) -> dict[str, str]:
 async def call(method: str, *, files: dict | None = None, **params) -> dict:
     if not os.environ.get("TELEGRAM_BOT_TOKEN", "").strip():
         raise RuntimeError("TELEGRAM_BOT_TOKEN не задан")
+    # None надо выкидывать: Telegram отвечает 400 на "reply_markup": null.
+    params = {key: value for key, value in params.items() if value is not None}
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=20.0)) as client:
             if files:
@@ -84,7 +86,9 @@ async def set_webhook(url: str, secret: str) -> dict:
     params = {
         "url": url,
         "allowed_updates": ["message", "callback_query"],
-        "drop_pending_updates": True,
+        # Не сбрасываем очередь: на free-тарифе контейнер просыпается ~50 с,
+        # и апдейт, из-за которого он проснулся, иначе будет удалён.
+        "drop_pending_updates": False,
         "max_connections": 20,
     }
     if secret:
