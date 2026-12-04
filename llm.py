@@ -44,6 +44,15 @@ def model_candidates() -> list[str]:
     return result
 
 
+def language_line(topic: str) -> str:
+    """Жёстко фиксирует язык колоды по тексту запроса."""
+    if re.search(r"[А-Яа-яЁё]", topic):
+        return "- Язык ВСЕЙ презентации: русский. Ни одного английского слова в заголовках и тезисах."
+    if re.search(r"[A-Za-z]", topic):
+        return "- Language of the whole deck: English. Do not answer in Russian even if the example prompt is in Russian."
+    return "- Язык всей презентации = язык темы выше."
+
+
 def build_messages(topic: str, content_slides: int) -> list[dict[str, str]]:
     system = (
         "You are a presentation writer. You output strictly valid JSON, no markdown, "
@@ -53,6 +62,7 @@ def build_messages(topic: str, content_slides: int) -> list[dict[str, str]]:
 \"\"\"{topic}\"\"\"
 
 Подготовь презентацию. Требования:
+{language_line(topic)}
 - Язык ВСЕГО текста (title, subtitle, слайды, заметки) = язык темы запроса пользователя.
 - Ровно {content_slides} содержательных слайдов (без титульного).
 - На каждом слайде: короткий заголовок (до 70 символов) и от 2 до 5 тезисов.
