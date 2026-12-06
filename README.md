@@ -76,6 +76,20 @@
 по умолчанию и пишет ошибку в лог — но новые настройки и записи в этом случае
 не сохранятся. Куда пишутся данные, видно в `GET /status` (`storage`).
 
+### Подключение постоянной базы (Neon)
+
+Своя БД Render на free-плане удаляется через 30 дней, поэтому берём бесплатный
+serverless Postgres у Neon (0.5 ГБ, без карты, срок не ограничен):
+
+1. neon.tech → регистрация → New project, регион ближе к сервису (`eu-central-1`).
+2. В панели проекта — Connect → Connection string (pooled, `postgresql://...?sslmode=require`).
+3. Render → сервис `slides-bot` → Environment → Add Environment Variable:
+   key `DATABASE_URL`, value — строка подключения → Save (Render пересоберёт сервис).
+4. Проверка: `GET /status` должен показать `"storage": "postgres"`; после деплоя
+   настройки и история сохраняются.
+
+Переезд на другой Postgres — это замена `DATABASE_URL`: схема создаётся сама.
+
 ## Стек
 
 FastAPI + вебхук Telegram, httpx, python-pptx, python-docx, reportlab, Pillow, SQLite.

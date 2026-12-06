@@ -17,6 +17,9 @@ services:
         generateValue: true
       - key: PUBLIC_URL
         sync: false
+      # Постоянное хранилище настроек и истории: Postgres (Neon), задаётся в дашборде.
+      - key: DATABASE_URL
+        sync: false
       # Бесплатные LLM: цепочка провайдеров, у кого есть ключ — тот и отвечает.
       - key: LLM_PROVIDERS
         value: groq,gemini,openrouter
