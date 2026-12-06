@@ -398,6 +398,7 @@ async def status() -> JSONResponse:
             "bot_token_configured": bool(TELEGRAM_TOKEN),
             "public_url": PUBLIC_URL or None,
             "pending_topics": len(PENDING),
+            "storage": store.backend_name(),
             "webhook_info": info.get("result") if info.get("ok") else None,
         }
     )

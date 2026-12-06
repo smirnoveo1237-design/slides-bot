@@ -1,9 +1,11 @@
-"""Настройки и история по пользователям: SQLite из стандартной библиотеки.
+"""Настройки и история по пользователям.
 
-Каждый запрос к БД фильтруется по user_id — чужую историю и чужие настройки
-получить нельзя. Файл БД лежит в DATA_DIR (по умолчанию ./data); если писать
-туда некуда, используется системный temp. На free-инстансе Render диск
-эфемерный: данные живут, пока контейнер не пересоздан (деплой/рестарт).
+Основное хранилище — PostgreSQL из переменной DATABASE_URL: оно живёт отдельно от
+контейнера Render, поэтому деплой и перезапуск данные не обнуляют. Без DATABASE_URL
+(локальный запуск) используется SQLite в DATA_DIR.
+
+Каждый запрос фильтруется по user_id — чужую историю и чужие настройки получить нельзя.
+Если база недоступна, бот продолжает работать со значениями по умолчанию и пишет в лог.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ DEFAULTS: dict[str, Any] = {
 MODES = ("img", "txt", "doc")
 LANGS = ("auto", "ru", "en")
 
-SCHEMA = """
+SCHEMA_SQLITE = """
 CREATE TABLE IF NOT EXISTS users (
     user_id    INTEGER PRIMARY KEY,
     chat_id    INTEGER,
@@ -59,12 +61,55 @@ CREATE TABLE IF NOT EXISTS history (
 CREATE INDEX IF NOT EXISTS history_by_user ON history (user_id, id DESC);
 """
 
+SCHEMA_POSTGRES = """
+CREATE TABLE IF NOT EXISTS users (
+    user_id    BIGINT PRIMARY KEY,
+    chat_id    BIGINT,
+    slides     INTEGER NOT NULL DEFAULT 8,
+    images     INTEGER NOT NULL DEFAULT 1,
+    mode       TEXT    NOT NULL DEFAULT 'img',
+    lang       TEXT    NOT NULL DEFAULT 'auto',
+    updated_at DOUBLE PRECISION
+);
+CREATE TABLE IF NOT EXISTS history (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    BIGINT NOT NULL,
+    chat_id    BIGINT,
+    kind       TEXT    NOT NULL,
+    topic      TEXT    NOT NULL,
+    title      TEXT,
+    slides     INTEGER,
+    words      INTEGER,
+    created_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_by_user ON history (user_id, id DESC);
+"""
+
 _lock = threading.Lock()
-_conn: sqlite3.Connection | None = None
+_backend: _Backend | None = None
 
 
-def db_path() -> Path:
-    """Путь к файлу БД: DATA_DIR/bot.db, при недоступном каталоге — temp."""
+class _Backend:
+    """Одна общая обёртка: SQL пишется с `?`, для Postgres подменяется на `%s`."""
+
+    def __init__(self, conn: Any, dialect: str, label: str) -> None:
+        self.conn = conn
+        self.dialect = dialect
+        self.label = label
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
+        if self.dialect == "postgres":
+            sql = sql.replace("?", "%s")
+        return self.conn.execute(sql, params)
+
+    def run_script(self, script: str) -> None:
+        for statement in script.split(";"):
+            if statement.strip():
+                self.execute(statement)
+
+
+def _sqlite_path() -> Path:
+    """Путь к файлу SQLite: DATA_DIR/bot.db, при недоступном каталоге — temp."""
     configured = os.environ.get("DATA_DIR", "").strip()
     base = Path(configured) if configured else Path(__file__).resolve().parent / "data"
     for candidate in (base, Path(tempfile.gettempdir()) / "slides-bot-data"):
@@ -76,33 +121,70 @@ def db_path() -> Path:
     return Path(tempfile.gettempdir()) / "slides-bot.db"
 
 
-def _connect() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
-        path = db_path()
-        conn = sqlite3.connect(path, check_same_thread=False, timeout=10)
-        conn.row_factory = sqlite3.Row
+def _postgres_dsn() -> str:
+    dsn = (os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or "").strip()
+    if dsn.startswith("postgres://"):
+        dsn = "postgresql://" + dsn[len("postgres://") :]
+    return dsn
+
+
+def _connect_postgres(dsn: str) -> _Backend:
+    import psycopg  # только для Postgres; локально пакет может быть не нужен
+    from psycopg.rows import dict_row
+
+    conn = psycopg.connect(dsn, autocommit=True, connect_timeout=15, row_factory=dict_row)
+    backend = _Backend(conn, "postgres", "postgres")
+    backend.run_script(SCHEMA_POSTGRES)
+    return backend
+
+
+def _connect_sqlite() -> _Backend:
+    path = _sqlite_path()
+    conn = sqlite3.connect(path, check_same_thread=False, timeout=10, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    backend = _Backend(conn, "sqlite", f"sqlite:{path}")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.Error:
+        pass
+    backend.run_script(SCHEMA_SQLITE)
+    return backend
+
+
+def _connect() -> _Backend:
+    global _backend
+    if _backend is not None:
+        return _backend
+    dsn = _postgres_dsn()
+    if dsn:
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
-        except sqlite3.Error:
-            pass
-        conn.executescript(SCHEMA)
-        conn.commit()
-        _conn = conn
-        log.info("Хранилище: %s", path)
-    return _conn
+            _backend = _connect_postgres(dsn)
+            log.info("Хранилище: PostgreSQL (DATABASE_URL)")
+            return _backend
+        except Exception as exc:  # noqa: BLE001 - без базы бот всё равно должен отвечать
+            log.error("PostgreSQL недоступен (%s) — временно работаю на SQLite", exc)
+    _backend = _connect_sqlite()
+    log.info("Хранилище: %s", _backend.label)
+    return _backend
 
 
 @contextmanager
-def _db() -> Iterator[sqlite3.Connection]:
+def _db() -> Iterator[_Backend]:
     with _lock:
-        conn = _connect()
+        backend = _connect()
         try:
-            yield conn
-            conn.commit()
+            yield backend
         except sqlite3.Error:
-            conn.rollback()
+            backend.conn.rollback()
             raise
+
+
+def backend_name() -> str:
+    """Куда пишутся данные: «postgres» или «sqlite» (для /status и логов)."""
+    try:
+        return _connect().dialect
+    except Exception:  # noqa: BLE001
+        return "unavailable"
 
 
 def init() -> bool:
@@ -118,8 +200,8 @@ def init() -> bool:
 def get_user(user_id: int) -> dict[str, Any]:
     """Настройки пользователя; для нового — значения по умолчанию."""
     try:
-        with _db() as conn:
-            row = conn.execute(
+        with _db() as db:
+            row = db.execute(
                 "SELECT slides, images, mode, lang FROM users WHERE user_id = ?", (user_id,)
             ).fetchone()
     except Exception as exc:  # noqa: BLE001
@@ -149,12 +231,12 @@ def update_user(user_id: int, chat_id: int | None = None, **fields: Any) -> dict
     if fields.get("lang") in LANGS:
         merged["lang"] = fields["lang"]
     try:
-        with _db() as conn:
-            conn.execute(
+        with _db() as db:
+            db.execute(
                 """
                 INSERT INTO users (user_id, chat_id, slides, images, mode, lang, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
+                ON CONFLICT (user_id) DO UPDATE SET
                     chat_id    = COALESCE(excluded.chat_id, users.chat_id),
                     slides     = excluded.slides,
                     images     = excluded.images,
@@ -189,15 +271,27 @@ def add_history(
 ) -> int:
     """Записывает удачный запрос; старые сверх MAX_HISTORY удаляются."""
     try:
-        with _db() as conn:
-            cursor = conn.execute(
-                """
+        with _db() as db:
+            insert = """
                 INSERT INTO history (user_id, chat_id, kind, topic, title, slides, words, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (user_id, chat_id, kind, topic[:500], (title or "")[:200], slides, words, time.time()),
+            """
+            values = (
+                user_id,
+                chat_id,
+                kind,
+                topic[:500],
+                (title or "")[:200],
+                slides,
+                words,
+                time.time(),
             )
-            conn.execute(
+            if db.dialect == "postgres":
+                row = db.execute(insert + " RETURNING id", values).fetchone()
+                item_id = int(row["id"]) if row else 0
+            else:
+                item_id = int(db.execute(insert, values).lastrowid or 0)
+            db.execute(
                 """
                 DELETE FROM history WHERE user_id = ? AND id NOT IN (
                     SELECT id FROM history WHERE user_id = ? ORDER BY id DESC LIMIT ?
@@ -205,7 +299,7 @@ def add_history(
                 """,
                 (user_id, user_id, MAX_HISTORY),
             )
-            return int(cursor.lastrowid or 0)
+            return item_id
     except Exception as exc:  # noqa: BLE001
         log.warning("История не записалась (%s): %s", kind, exc)
         return 0
@@ -214,8 +308,8 @@ def add_history(
 def list_history(user_id: int, limit: int = SHOWN_HISTORY) -> list[dict[str, Any]]:
     """Последние запросы этого пользователя, новые сверху."""
     try:
-        with _db() as conn:
-            rows = conn.execute(
+        with _db() as db:
+            rows = db.execute(
                 """
                 SELECT id, kind, topic, title, slides, words, created_at
                 FROM history WHERE user_id = ? ORDER BY id DESC LIMIT ?
@@ -231,8 +325,8 @@ def list_history(user_id: int, limit: int = SHOWN_HISTORY) -> list[dict[str, Any
 def get_history(user_id: int, item_id: int) -> dict[str, Any] | None:
     """Одна запись — только своя: user_id обязателен в условии."""
     try:
-        with _db() as conn:
-            row = conn.execute(
+        with _db() as db:
+            row = db.execute(
                 """
                 SELECT id, kind, topic, title, slides, words, created_at
                 FROM history WHERE id = ? AND user_id = ?
@@ -247,8 +341,8 @@ def get_history(user_id: int, item_id: int) -> dict[str, Any] | None:
 
 def clear_history(user_id: int) -> int:
     try:
-        with _db() as conn:
-            cursor = conn.execute("DELETE FROM history WHERE user_id = ?", (user_id,))
+        with _db() as db:
+            cursor = db.execute("DELETE FROM history WHERE user_id = ?", (user_id,))
             return int(cursor.rowcount or 0)
     except Exception as exc:  # noqa: BLE001
         log.warning("История не очистилась: %s", exc)
