@@ -76,19 +76,28 @@
 по умолчанию и пишет ошибку в лог — но новые настройки и записи в этом случае
 не сохранятся. Куда пишутся данные, видно в `GET /status` (`storage`).
 
-### Подключение постоянной базы (Neon)
+### Постоянная база: Neon
 
-Своя БД Render на free-плане удаляется через 30 дней, поэтому берём бесплатный
-serverless Postgres у Neon (0.5 ГБ, без карты, срок не ограничен):
+Своя БД Render на free-плане удаляется через 30 дней, поэтому проект подключён к
+бесплатному Neon (проект `dry-band-86514116`, ветка `production`, сервисы Postgres
+и Object Storage). Политика описана в `neon.ts`, проект привязан через `.neon`.
 
-1. neon.tech → регистрация → New project, регион ближе к сервису (`eu-central-1`).
-2. В панели проекта — Connect → Connection string (pooled, `postgresql://...?sslmode=require`).
-3. Render → сервис `slides-bot` → Environment → Add Environment Variable:
-   key `DATABASE_URL`, value — строка подключения → Save (Render пересоберёт сервис).
-4. Проверка: `GET /status` должен показать `"storage": "postgres"`; после деплоя
-   настройки и история сохраняются.
+```bash
+neon deploy          # применяет neon.ts и тянет переменные ветки в .env
+neon env pull        # отдельно: перезаписать локальные переменные из Neon
+neon config plan     # сухой прогон без изменений
+```
 
-Переезд на другой Postgres — это замена `DATABASE_URL`: схема создаётся сама.
+`neon deploy` кладёт в локальный env-файл `DATABASE_URL` (pooled, для приложения)
+и `DATABASE_URL_UNPOOLED` (прямое соединение для миграций), плюс `NEON_*` и `AWS_*`
+для Object Storage. В этом репозитории они лежат в `.env.local` (в git не попадают),
+бот читает `.env.local` и `.env` через python-dotenv.
+
+Для продакшена переменную нужно задать и в Render: сервис → Environment →
+`DATABASE_URL` = значение из `.env.local` → Save. После деплоя `GET /status`
+должен показать `"storage": "postgres"`.
+
+Переезд на другой Postgres — замена `DATABASE_URL`: схема создаётся сама.
 
 ## Стек
 

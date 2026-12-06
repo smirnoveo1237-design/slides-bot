@@ -14,6 +14,7 @@ import time
 import uuid
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, Request, Response
@@ -29,6 +30,14 @@ from render_docx import build_docx
 from render_pdf import build_pdf, build_report_pdf
 from render_pptx import build_pptx
 from texts import TEXTS, parse_slide_count, slugify, texts_for, ui_lang
+
+try:  # локальный запуск: .env.local (секреты Neon) и .env (токены бота)
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parent / ".env.local")
+    load_dotenv(Path(__file__).resolve().parent / ".env")
+except ImportError:
+    pass
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 log = logging.getLogger("slides-bot")

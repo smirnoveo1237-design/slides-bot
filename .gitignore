@@ -8,3 +8,15 @@ __pycache__/
 *.pyc
 _keycheck.sh
 data/
+.env.local
+.env.*
+.neon
+node_modules/
+node_modules/
+.agents/
+.claude/
+.gemini/
+.vscode/
+kilo.json
+opencode.jsonc
+skills-lock.json
