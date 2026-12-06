@@ -58,13 +58,26 @@ async def send_message(chat_id: int, text: str, reply_markup: dict | None = None
     )
 
 
-async def edit_message(chat_id: int, message_id: int | None, text: str) -> None:
+async def edit_message(
+    chat_id: int, message_id: int | None, text: str, reply_markup: dict | None = None
+) -> None:
     if not message_id:
-        await send_message(chat_id, text)
+        await send_message(chat_id, text, reply_markup)
         return
-    result = await call("editMessageText", chat_id=chat_id, message_id=message_id, text=text)
+    result = await call(
+        "editMessageText",
+        chat_id=chat_id,
+        message_id=message_id,
+        text=text,
+        reply_markup=reply_markup,
+    )
     if not result.get("ok"):
-        await send_message(chat_id, text)
+        await send_message(chat_id, text, reply_markup)
+
+
+async def delete_message(chat_id: int, message_id: int | None) -> None:
+    if message_id:
+        await call("deleteMessage", chat_id=chat_id, message_id=message_id)
 
 
 async def answer_callback(callback_query_id: str | None, text: str | None = None) -> None:

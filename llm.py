@@ -99,37 +99,52 @@ def model_candidates(primary: str, fallbacks_raw: str, defaults: list[str]) -> l
     return result or list(defaults)
 
 
-def language_line(topic: str, what: str = "презентации") -> str:
-    """Жёстко фиксирует язык результата (колоды или доклада) по тексту запроса."""
-    if re.search(r"[А-Яа-яЁё]", topic):
-        return f"- Язык ВСЕГО {what}: русский. Ни одного английского слова в заголовках и тексте."
-    if re.search(r"[A-Za-z]", topic):
+def language_line(topic: str, lang: str = "auto", kind: str = "deck") -> str:
+    """Жёстко фиксирует язык результата.
+
+    lang: «auto» — по тексту запроса, «ru»/«en» — из настроек пользователя.
+    """
+    ru_what = "доклада" if kind == "report" else "презентации"
+    en_what = "report" if kind == "report" else "presentation"
+    use_ru = lang == "ru" or (lang == "auto" and re.search(r"[А-Яа-яЁё]", topic))
+    if use_ru:
+        return f"- Язык ВСЕГО {ru_what}: русский. Ни одного английского слова в заголовках и тексте."
+    if lang == "en" or re.search(r"[A-Za-z]", topic):
         return (
-            f"- Language of the whole {what}: English. "
+            f"- Language of the whole {en_what}: English. "
             "Do not answer in Russian even if the example prompt is in Russian."
         )
-    return f"- Язык {what} = язык темы выше."
+    return f"- Язык {ru_what} = язык темы выше."
 
 
-def build_messages(topic: str, content_slides: int, want_images: bool = False) -> list[dict[str, str]]:
+def build_messages(
+    topic: str, content_slides: int, want_images: bool = False, lang: str = "auto"
+) -> list[dict[str, str]]:
     system = (
         "You are a presentation writer. You output strictly valid JSON, no markdown, "
         "no comments. Never use emoji."
     )
     image_rules = ""
     image_shape = ""
+    hero_shape = ""
     if want_images:
         image_rules = (
-            "- image — что показать на слайде: 2-4 английских слова-ключевых запроса "
-            "для поиска фотографии, без предлогов и без текста на картинке, "
-            "например \"coffee plantation\", \"old european cafe\", \"database server\".\n"
+            "- title_image — 2-4 английских слова для фото на титульном слайде: "
+            "общий образ темы (\"coffee shop interior\", \"wind farm landscape\").\n"
+            "- image — что показать на слайде: 2-4 английских слова, конкретный "
+            "фотографируемый объект (\"coffee plantation\", \"old european cafe\", "
+            "\"database server room\"). Без предлогов и без текста на картинке. "
+            "Не бери абстракции: success, growth, business, future, teamwork, innovation, "
+            "technology, concept, background, people, team. "
+            "На разных слайдах — разные объекты, не повторяй один и тот же запрос.\n"
         )
         image_shape = ', "image": "..."'
+        hero_shape = ', "title_image": "..."'
     user = f"""Тема запроса пользователя:
 \"\"\"{topic}\"\"\"
 
 Подготовь презентацию. Требования:
-{language_line(topic)}
+{language_line(topic, lang)}
 - Язык ВСЕГО текста (title, subtitle, слайды, заметки) = язык темы запроса пользователя.
 - Ровно {content_slides} содержательных слайдов (без титульного).
 - На каждом слайде: короткий заголовок (до 70 символов) и от 2 до 5 тезисов.
@@ -139,11 +154,11 @@ def build_messages(topic: str, content_slides: int, want_images: bool = False) -
 - Титульный слайд: title — название презентации, subtitle — одна строка (для кого/о чём).
 {image_rules}
 Верни ТОЛЬКО JSON такой формы:
-{{"title": "...", "subtitle": "...", "slides": [{{"title": "...", "bullets": ["...", "..."], "notes": "..."{image_shape}}}]}}"""
+{{"title": "...", "subtitle": "..."{hero_shape}, "slides": [{{"title": "...", "bullets": ["...", "..."], "notes": "..."{image_shape}}}]}}"""
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def build_report_messages(topic: str) -> list[dict[str, str]]:
+def build_report_messages(topic: str, lang: str = "auto") -> list[dict[str, str]]:
     system = (
         "You are a report writer. You output strictly valid JSON, no markdown, "
         "no comments. Never use emoji."
@@ -152,7 +167,7 @@ def build_report_messages(topic: str) -> list[dict[str, str]]:
 \"\"\"{topic}\"\"\"
 
 Напиши доклад — связный текст выступления, а не тезисы для слайдов. Требования:
-{language_line(topic, "доклада")}
+{language_line(topic, lang, "report")}
 - Учти все уточнения из запроса: аудиторию, акценты, объём, спорные места.
 - 5–7 разделов, у каждого содержательный заголовок без нумерации.
 - В разделе 1–3 абзаца по 3–6 предложений; абзац — законченная мысль до 700 символов.
@@ -228,7 +243,11 @@ def normalize(raw: dict[str, Any], topic: str, content_slides: int) -> dict[str,
         slides = slides[:content_slides]
     while len(slides) < content_slides and slides:
         slides.append(slides[-1])
-    return {"title": title, "subtitle": subtitle, "slides": slides}
+    deck: dict[str, Any] = {"title": title, "subtitle": subtitle, "slides": slides}
+    hero = str(raw.get("title_image") or "").strip()
+    if hero:
+        deck["image_prompt"] = hero[:200]
+    return deck
 
 
 def normalize_report(raw: dict[str, Any], topic: str) -> dict[str, Any]:
@@ -321,7 +340,10 @@ async def _try_provider(
 
 
 async def generate_deck(
-    topic: str, total_slides: int = DEFAULT_SLIDES, want_images: bool = False
+    topic: str,
+    total_slides: int = DEFAULT_SLIDES,
+    want_images: bool = False,
+    lang: str = "auto",
 ) -> dict[str, Any]:
     """Тема -> структура презентации. total_slides включает титульный слайд."""
     total_slides = max(MIN_SLIDES, min(MAX_SLIDES, int(total_slides)))
@@ -329,7 +351,7 @@ async def generate_deck(
     chain = provider_chain()
     if not chain:
         raise DeckError("ни одного LLM-ключа не задано (GROQ_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY)")
-    messages = build_messages(topic[:1500], content_slides, want_images)
+    messages = build_messages(topic[:1500], content_slides, want_images, lang)
 
     errors: list[str] = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0)) as client:
@@ -350,12 +372,12 @@ async def generate_deck(
     raise DeckError("LLM недоступна (" + "; ".join(errors[-3:]) + ")")
 
 
-async def generate_report(topic: str) -> dict[str, Any]:
+async def generate_report(topic: str, lang: str = "auto") -> dict[str, Any]:
     """Тема -> структура доклада (связный текст по разделам)."""
     chain = provider_chain()
     if not chain:
         raise DeckError("ни одного LLM-ключа не задано (GROQ_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY)")
-    messages = build_report_messages(topic[:1500])
+    messages = build_report_messages(topic[:1500], lang)
 
     errors: list[str] = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=20.0)) as client:

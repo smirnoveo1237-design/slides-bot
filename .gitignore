@@ -7,3 +7,4 @@ sample_out/
 __pycache__/
 *.pyc
 _keycheck.sh
+data/
