@@ -92,15 +92,37 @@ _backend: _Backend | None = None
 class _Backend:
     """Одна общая обёртка: SQL пишется с `?`, для Postgres подменяется на `%s`."""
 
-    def __init__(self, conn: Any, dialect: str, label: str) -> None:
+    def __init__(self, conn: Any, dialect: str, label: str, dsn: str = "") -> None:
         self.conn = conn
         self.dialect = dialect
         self.label = label
+        self.dsn = dsn
 
     def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
         if self.dialect == "postgres":
             sql = sql.replace("?", "%s")
-        return self.conn.execute(sql, params)
+        try:
+            return self.conn.execute(sql, params)
+        except Exception:
+            # Neon гасит compute при простое, и открытое соединение умирает:
+            # один раз переподключаемся и повторяем запрос.
+            if self.dialect != "postgres" or not self.dsn:
+                raise
+            self._reconnect()
+            return self.conn.execute(sql, params)
+
+    def _reconnect(self) -> None:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        try:
+            self.conn.close()
+        except Exception as exc:  # noqa: BLE001 - старое соединение уже мертво
+            log.debug("Старое соединение не закрылось: %s", exc)
+        self.conn = psycopg.connect(
+            self.dsn, autocommit=True, connect_timeout=15, row_factory=dict_row
+        )
+        log.info("Переподключение к PostgreSQL")
 
     def run_script(self, script: str) -> None:
         for statement in script.split(";"):
@@ -133,7 +155,7 @@ def _connect_postgres(dsn: str) -> _Backend:
     from psycopg.rows import dict_row
 
     conn = psycopg.connect(dsn, autocommit=True, connect_timeout=15, row_factory=dict_row)
-    backend = _Backend(conn, "postgres", "postgres")
+    backend = _Backend(conn, "postgres", "postgres", dsn)
     backend.run_script(SCHEMA_POSTGRES)
     return backend
 
