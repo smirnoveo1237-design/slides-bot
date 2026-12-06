@@ -79,6 +79,10 @@ def choice_keyboard(topic: str, session_id: str, lang: str = "auto") -> dict:
             ],
             [{"text": t["btn_report"], "callback_data": f"deck:doc:{session_id}"}],
             [{"text": t["btn_quick"], "callback_data": f"deck:quick:{session_id}"}],
+            [
+                {"text": t["btn_settings"], "callback_data": "set:open"},
+                {"text": t["btn_history"], "callback_data": "hist:open"},
+            ],
         ]
     }
 
@@ -514,7 +518,11 @@ def _handle_callback(callback: dict, background: BackgroundTasks) -> Response:
 
     if data.startswith("set:"):
         action = data[4:]
-        if action == "noop":
+        if action == "open":
+            # Из сообщения с выбором режима: открываем настройки отдельным сообщением.
+            background.add_task(tg.answer_callback, callback_id, None)
+            background.add_task(open_settings, chat_id, user_id, hint)
+        elif action == "noop":
             background.add_task(tg.answer_callback, callback_id, None)
         elif action == "close":
             background.add_task(tg.answer_callback, callback_id, None)
@@ -525,7 +533,10 @@ def _handle_callback(callback: dict, background: BackgroundTasks) -> Response:
             )
         return Response(status_code=200)
 
-    if data == "hist" or data.startswith(("h:", "hist:")):
+    if data == "hist:open":
+        background.add_task(tg.answer_callback, callback_id, None)
+        background.add_task(open_history, chat_id, user_id, hint)
+    elif data == "hist" or data.startswith(("h:", "hist:")):
         background.add_task(
             history_action, chat_id, user_id, message_id, callback_id, data, hint
         )
